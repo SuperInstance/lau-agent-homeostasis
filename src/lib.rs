@@ -30,56 +30,121 @@ impl HomeostasisController {
         }
     }
 
-    pub fn set_setpoint(&mut self, metric: impl Into<String>, value: f64, tolerance: f64) {
+    /// Register a target. Refused (and nothing changes) unless `value` is
+    /// finite and `tolerance` is finite and not negative.
+    pub fn set_setpoint(
+        &mut self,
+        metric: impl Into<String>,
+        value: f64,
+        tolerance: f64,
+    ) -> Result<(), InvalidInput> {
+        if !(value.is_finite() && tolerance.is_finite() && tolerance >= 0.0) {
+            return Err(InvalidInput);
+        }
         let m = metric.into();
         self.setpoints.insert(m.clone(), value);
         self.tolerances.insert(m, tolerance);
+        Ok(())
     }
 
+    /// Store readings and return one correction for each registered metric
+    /// in `readings` that is out of tolerance, sorted by metric name.
+    ///
+    /// A reading that is not finite is not stored: the metric becomes unknown,
+    /// and if it is registered the correction's action is `"unknown"`.
     pub fn update(&mut self, readings: &HashMap<String, f64>) -> Vec<Correction> {
-        for (k, &v) in readings {
-            self.current.insert(k.clone(), v);
-        }
-        Vec::new() // regulators applied externally
-    }
-
-    pub fn is_in_balance(&self) -> bool {
-        for (metric, &setpoint) in &self.setpoints {
-            let cur = self.current.get(metric).copied().unwrap_or(setpoint);
-            let tol = self.tolerances.get(metric).copied().unwrap_or(0.0);
-            if (cur - setpoint).abs() > tol {
-                return false;
+        let mut names: Vec<&String> = readings.keys().collect();
+        names.sort();
+        let mut out = Vec::new();
+        for name in names {
+            let v = readings[name];
+            if v.is_finite() {
+                self.current.insert(name.clone(), v);
+            } else {
+                self.current.remove(name);
+            }
+            let Some(&sp) = self.setpoints.get(name) else {
+                continue;
+            };
+            match self.checked(name) {
+                None => out.push(Correction::new(name, "unknown", 0.0, Urgency::Critical)),
+                Some((dev, tol)) if dev > tol => out.push(Correction::new(
+                    name,
+                    if v < sp { "increase" } else { "decrease" },
+                    dev,
+                    Urgency::from_deviation(dev, tol),
+                )),
+                Some(_) => {}
             }
         }
-        true
+        out
     }
 
+    /// `(deviation, tolerance)`, or `None` if either cannot be known.
+    fn checked(&self, metric: &str) -> Option<(f64, f64)> {
+        let dev = self.deviation(metric);
+        let tol = *self.tolerances.get(metric)?;
+        (!dev.is_nan() && tol.is_finite() && tol >= 0.0).then_some((dev, tol))
+    }
+
+    /// True only if there is at least one setpoint and every one has a
+    /// finite reading within its tolerance.
+    pub fn is_in_balance(&self) -> bool {
+        !self.setpoints.is_empty()
+            && self
+                .setpoints
+                .keys()
+                .all(|m| matches!(self.checked(m), Some((d, t)) if d <= t))
+    }
+
+    /// Absolute deviation, or NaN if the metric has no setpoint or no finite reading.
     pub fn deviation(&self, metric: &str) -> f64 {
-        let sp = self.setpoints.get(metric);
-        let cur = self.current.get(metric);
-        match (sp, cur) {
-            (Some(s), Some(c)) => (c - s).abs(),
-            _ => 0.0,
+        match (self.setpoints.get(metric), self.current.get(metric)) {
+            (Some(s), Some(c)) if s.is_finite() && c.is_finite() => (c - s).abs(),
+            _ => f64::NAN,
         }
     }
 
+    /// Sum of all deviations; NaN if any of them is unknown.
     pub fn total_deviation(&self) -> f64 {
         self.setpoints.keys().map(|m| self.deviation(m)).sum()
     }
 
+    /// 0.0 to 1.0, or NaN if there are no setpoints or any metric is unknown.
     pub fn health_score(&self) -> f64 {
-        let max_deviation: f64 = self
-            .setpoints
-            .keys()
-            .map(|m| self.tolerances.get(m).copied().unwrap_or(1.0) * 5.0)
-            .sum();
-
-        if max_deviation == 0.0 {
-            return 1.0;
+        let mut max_deviation = 0.0;
+        for m in self.setpoints.keys() {
+            match self.checked(m) {
+                Some((_, tol)) => max_deviation += tol * 5.0,
+                None => return f64::NAN,
+            }
         }
-        (1.0 - self.total_deviation() / max_deviation).clamp(0.0, 1.0)
+        let total = self.total_deviation();
+        if self.setpoints.is_empty() {
+            f64::NAN
+        } else if total == 0.0 {
+            1.0
+        } else {
+            (1.0 - total / max_deviation).clamp(0.0, 1.0)
+        }
     }
 }
+
+/// A setpoint or tolerance that cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidInput;
+
+impl std::fmt::Display for InvalidInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("setpoint must be finite; tolerance must be finite and not negative")
+    }
+}
+
+impl std::error::Error for InvalidInput {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {
@@ -89,9 +154,9 @@ mod tests {
 
     fn make_controller() -> HomeostasisController {
         let mut c = HomeostasisController::new("test-agent");
-        c.set_setpoint("energy", 80.0, 5.0);
-        c.set_setpoint("attention", 0.8, 0.1);
-        c.set_setpoint("stress", 0.1, 0.05);
+        c.set_setpoint("energy", 80.0, 5.0).unwrap();
+        c.set_setpoint("attention", 0.8, 0.1).unwrap();
+        c.set_setpoint("stress", 0.1, 0.05).unwrap();
         c
     }
 
@@ -100,7 +165,7 @@ mod tests {
     #[test]
     fn pid_converges_to_setpoint() {
         let mut pid = PIDRegulator::new(0.1, 0.01, 0.01);
-        let result = pid.simulate_convergence(100.0, 0.0, 1000);
+        let result = pid.simulate_convergence(100.0, 0.0, 1000).unwrap();
         assert!(
             (result - 100.0).abs() < 2.0,
             "PID should converge, got {}",
@@ -111,7 +176,7 @@ mod tests {
     #[test]
     fn pid_converges_from_above() {
         let mut pid = PIDRegulator::new(0.1, 0.01, 0.01);
-        let result = pid.simulate_convergence(50.0, 200.0, 1000);
+        let result = pid.simulate_convergence(50.0, 200.0, 1000).unwrap();
         assert!(
             (result - 50.0).abs() < 2.0,
             "PID should converge from above, got {}",
@@ -122,7 +187,7 @@ mod tests {
     #[test]
     fn pid_converges_with_different_gains() {
         let mut pid = PIDRegulator::new(0.5, 0.0, 0.2);
-        let result = pid.simulate_convergence(75.0, 20.0, 500);
+        let result = pid.simulate_convergence(75.0, 20.0, 500).unwrap();
         assert!(
             (result - 75.0).abs() < 1.0,
             "PID with different gains should converge, got {}",
@@ -288,7 +353,7 @@ mod tests {
     #[test]
     fn deviation_for_missing_metric() {
         let c = HomeostasisController::new("test");
-        assert_eq!(c.deviation("nonexistent"), 0.0);
+        assert!(c.deviation("nonexistent").is_nan());
     }
 
     // ── Theorem 6: Health score 1.0 when balanced ────────────────
@@ -359,6 +424,8 @@ mod tests {
     #[test]
     fn alert_clears_when_resolved() {
         let mut c = make_controller();
+        // Every metric needs a reading: an unread one is an alert.
+        c.current = c.setpoints.clone();
         c.current.insert("energy".into(), 60.0);
         let mut alerts = AlertSystem::new(100);
         alerts.check(&c);
@@ -403,7 +470,8 @@ mod tests {
 
     #[test]
     fn circadian_within_amplitude() {
-        let cr = CircadianRhythm::new(1000, 10.0, 0.0);
+        let mut cr = CircadianRhythm::new(1000, 10.0, 0.0);
+        cr.base_setpoints.insert("energy".into(), 0.0);
         for t in (0..1000).step_by(50) {
             let val = cr.setpoint_at("energy", t as u64);
             assert!(
@@ -488,7 +556,7 @@ mod tests {
     fn vital_signs_roundtrip() {
         let vs = VitalSigns::default();
         let readings = vs.to_readings();
-        let vs2 = VitalSigns::from_readings(&readings);
+        let vs2 = VitalSigns::from_readings(&readings).unwrap();
         assert!((vs.energy - vs2.energy).abs() < 0.001);
         assert!((vs.attention - vs2.attention).abs() < 0.001);
         assert!((vs.stress - vs2.stress).abs() < 0.001);
@@ -506,7 +574,7 @@ mod tests {
             response_time_ms: 500.0,
         };
         let readings = vs.to_readings();
-        let vs2 = VitalSigns::from_readings(&readings);
+        let vs2 = VitalSigns::from_readings(&readings).unwrap();
         assert!((vs.energy - vs2.energy).abs() < 0.001);
     }
 
@@ -514,9 +582,8 @@ mod tests {
     fn vital_signs_from_partial_readings() {
         let mut readings = HashMap::new();
         readings.insert("energy".into(), 90.0);
-        let vs = VitalSigns::from_readings(&readings);
-        assert_eq!(vs.energy, 90.0);
-        assert_eq!(vs.attention, 0.8); // default
+        // 0.1.0 filled the gaps with healthy-looking defaults.
+        assert!(VitalSigns::from_readings(&readings).is_none());
     }
 
     // ── Theorem 13: Multiple regulators coexist ──────────────────
@@ -594,7 +661,7 @@ mod tests {
     #[test]
     fn serde_controller() {
         let mut c = HomeostasisController::new("agent-1");
-        c.set_setpoint("x", 50.0, 5.0);
+        c.set_setpoint("x", 50.0, 5.0).unwrap();
         let json = serde_json::to_string(&c).unwrap();
         let c2: HomeostasisController = serde_json::from_str(&json).unwrap();
         assert_eq!(c2.agent_id, "agent-1");
@@ -709,6 +776,8 @@ mod tests {
     #[test]
     fn active_alerts_excludes_acknowledged() {
         let mut c = make_controller();
+        // Every metric needs a reading: an unread one is an alert.
+        c.current = c.setpoints.clone();
         c.current.insert("energy".into(), 60.0);
         let mut alerts = AlertSystem::new(100);
         alerts.check(&c);
@@ -731,11 +800,11 @@ mod tests {
     // ── Edge: empty controller ───────────────────────────────────
 
     #[test]
-    fn empty_controller_is_balanced() {
+    fn empty_controller_is_not_known_to_be_balanced() {
         let c = HomeostasisController::new("empty");
-        assert!(c.is_in_balance());
+        assert!(!c.is_in_balance());
         assert_eq!(c.total_deviation(), 0.0);
-        assert!((c.health_score() - 1.0).abs() < 0.001);
+        assert!(c.health_score().is_nan());
     }
 
     // ── Urgency display ──────────────────────────────────────────
@@ -762,16 +831,15 @@ mod tests {
     // ── Additional tests to reach 65+ ───────────────────────────
 
     #[test]
-    fn circadian_returns_base_for_unknown_metric() {
+    fn circadian_has_no_setpoint_for_unknown_metric() {
         let cr = CircadianRhythm::new(1000, 5.0, 0.0);
-        // No base setpoint → modulates around 0
-        let val = cr.setpoint_at("nonexistent", 250);
-        assert!(val > 0.0); // sin(π/2) = 1, so amplitude * 1 = 5.0
+        assert!(cr.setpoint_at("nonexistent", 250).is_nan());
     }
 
     #[test]
     fn circadian_phase_shift() {
-        let cr = CircadianRhythm::new(1000, 5.0, std::f64::consts::PI); // phase = π
+        let mut cr = CircadianRhythm::new(1000, 5.0, std::f64::consts::PI); // phase = π
+        cr.base_setpoints.insert("x".into(), 0.0);
         let val = cr.setpoint_at("x", 0);
         // sin(0 + π) ≈ 0, so should be near 0
         assert!(val.abs() < 0.01);
@@ -786,10 +854,10 @@ mod tests {
 
     #[test]
     fn correction_new_builds_correctly() {
-        let c = Correction::new("m", "act", 3.14, Urgency::Medium);
+        let c = Correction::new("m", "act", 3.25, Urgency::Medium);
         assert_eq!(c.metric, "m");
         assert_eq!(c.action, "act");
-        assert!((c.magnitude - 3.14).abs() < 0.001);
+        assert!((c.magnitude - 3.25).abs() < 0.001);
         assert_eq!(c.urgency, Urgency::Medium);
     }
 
@@ -804,7 +872,7 @@ mod tests {
     #[test]
     fn health_score_with_single_metric() {
         let mut c = HomeostasisController::new("single");
-        c.set_setpoint("x", 100.0, 10.0);
+        c.set_setpoint("x", 100.0, 10.0).unwrap();
         c.current.insert("x".into(), 100.0);
         assert!((c.health_score() - 1.0).abs() < 0.001);
     }

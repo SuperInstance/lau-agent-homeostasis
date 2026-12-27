@@ -1,6 +1,7 @@
 [package]
 name = "lau-agent-homeostasis"
-version = "0.1.0"
+version = "0.2.0"
+exclude = ["AGENT.md", "memory/"]
 edition = "2021"
 description = "Agent homeostasis — self-regulating mechanisms that keep an agent alive and balanced"
 license = "MIT"

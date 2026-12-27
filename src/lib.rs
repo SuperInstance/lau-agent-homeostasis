@@ -64,10 +64,7 @@ impl HomeostasisController {
     }
 
     pub fn total_deviation(&self) -> f64 {
-        self.setpoints
-            .keys()
-            .map(|m| self.deviation(m))
-            .sum()
+        self.setpoints.keys().map(|m| self.deviation(m)).sum()
     }
 
     pub fn health_score(&self) -> f64 {
@@ -104,21 +101,33 @@ mod tests {
     fn pid_converges_to_setpoint() {
         let mut pid = PIDRegulator::new(0.1, 0.01, 0.01);
         let result = pid.simulate_convergence(100.0, 0.0, 1000);
-        assert!((result - 100.0).abs() < 2.0, "PID should converge, got {}", result);
+        assert!(
+            (result - 100.0).abs() < 2.0,
+            "PID should converge, got {}",
+            result
+        );
     }
 
     #[test]
     fn pid_converges_from_above() {
         let mut pid = PIDRegulator::new(0.1, 0.01, 0.01);
         let result = pid.simulate_convergence(50.0, 200.0, 1000);
-        assert!((result - 50.0).abs() < 2.0, "PID should converge from above, got {}", result);
+        assert!(
+            (result - 50.0).abs() < 2.0,
+            "PID should converge from above, got {}",
+            result
+        );
     }
 
     #[test]
     fn pid_converges_with_different_gains() {
         let mut pid = PIDRegulator::new(0.5, 0.0, 0.2);
         let result = pid.simulate_convergence(75.0, 20.0, 500);
-        assert!((result - 75.0).abs() < 1.0, "PID with different gains should converge, got {}", result);
+        assert!(
+            (result - 75.0).abs() < 1.0,
+            "PID with different gains should converge, got {}",
+            result
+        );
     }
 
     #[test]
@@ -132,7 +141,12 @@ mod tests {
             current += c.magnitude * if c.action == "increase" { 1.0 } else { -1.0 };
         }
         let final_error = (setpoint - current).abs();
-        assert!(final_error < initial_error, "Final error {} should be less than initial {}", final_error, initial_error);
+        assert!(
+            final_error < initial_error,
+            "Final error {} should be less than initial {}",
+            final_error,
+            initial_error
+        );
     }
 
     // ── Theorem 2: Bang-bang switches at threshold ───────────────
@@ -169,42 +183,49 @@ mod tests {
 
     #[test]
     fn threshold_picks_low_zone() {
-        let tr = ThresholdRegulator::new("energy", vec![
-            (0.0, 30.0, "conserve".into()),
-            (30.0, 70.0, "normal".into()),
-            (70.0, 100.0, "boost".into()),
-        ]);
+        let tr = ThresholdRegulator::new(
+            "energy",
+            vec![
+                (0.0, 30.0, "conserve".into()),
+                (30.0, 70.0, "normal".into()),
+                (70.0, 100.0, "boost".into()),
+            ],
+        );
         let c = tr.regulate(20.0, 80.0);
         assert_eq!(c.action, "conserve");
     }
 
     #[test]
     fn threshold_picks_mid_zone() {
-        let tr = ThresholdRegulator::new("energy", vec![
-            (0.0, 30.0, "conserve".into()),
-            (30.0, 70.0, "normal".into()),
-            (70.0, 100.0, "boost".into()),
-        ]);
+        let tr = ThresholdRegulator::new(
+            "energy",
+            vec![
+                (0.0, 30.0, "conserve".into()),
+                (30.0, 70.0, "normal".into()),
+                (70.0, 100.0, "boost".into()),
+            ],
+        );
         let c = tr.regulate(50.0, 80.0);
         assert_eq!(c.action, "normal");
     }
 
     #[test]
     fn threshold_picks_high_zone() {
-        let tr = ThresholdRegulator::new("energy", vec![
-            (0.0, 30.0, "conserve".into()),
-            (30.0, 70.0, "normal".into()),
-            (70.0, 100.0, "boost".into()),
-        ]);
+        let tr = ThresholdRegulator::new(
+            "energy",
+            vec![
+                (0.0, 30.0, "conserve".into()),
+                (30.0, 70.0, "normal".into()),
+                (70.0, 100.0, "boost".into()),
+            ],
+        );
         let c = tr.regulate(85.0, 80.0);
         assert_eq!(c.action, "boost");
     }
 
     #[test]
     fn threshold_unknown_zone() {
-        let tr = ThresholdRegulator::new("energy", vec![
-            (0.0, 50.0, "low".into()),
-        ]);
+        let tr = ThresholdRegulator::new("energy", vec![(0.0, 50.0, "low".into())]);
         let c = tr.regulate(75.0, 80.0);
         assert_eq!(c.action, "unknown_zone");
     }
@@ -241,9 +262,9 @@ mod tests {
     #[test]
     fn total_deviation_is_sum() {
         let mut c = make_controller();
-        c.current.insert("energy".into(), 70.0);   // dev = 10
-        c.current.insert("attention".into(), 0.6);  // dev = 0.2
-        c.current.insert("stress".into(), 0.2);     // dev = 0.1
+        c.current.insert("energy".into(), 70.0); // dev = 10
+        c.current.insert("attention".into(), 0.6); // dev = 0.2
+        c.current.insert("stress".into(), 0.2); // dev = 0.1
         let expected = 10.0 + 0.2 + 0.1;
         assert!((c.total_deviation() - expected).abs() < 0.001);
     }
@@ -327,7 +348,10 @@ mod tests {
         c.current.insert("energy".into(), 30.0); // huge deviation
         let mut alerts = AlertSystem::new(100);
         alerts.check(&c);
-        assert!(alerts.alerts.iter().any(|a| matches!(a.severity, Urgency::Critical | Urgency::High)));
+        assert!(alerts
+            .alerts
+            .iter()
+            .any(|a| matches!(a.severity, Urgency::Critical | Urgency::High)));
     }
 
     // ── Theorem 8: Alert clears when resolved ────────────────────
@@ -370,7 +394,10 @@ mod tests {
 
         assert!((at_0 - 80.0).abs() < 0.001, "phase 0 should be base");
         assert!(at_250 > 80.0, "quarter period should be above base");
-        assert!((at_500 - 80.0).abs() < 0.001, "half period should return to base");
+        assert!(
+            (at_500 - 80.0).abs() < 0.001,
+            "half period should return to base"
+        );
         assert!(at_750 < 80.0, "three-quarter period should be below base");
     }
 
@@ -379,7 +406,11 @@ mod tests {
         let cr = CircadianRhythm::new(1000, 10.0, 0.0);
         for t in (0..1000).step_by(50) {
             let val = cr.setpoint_at("energy", t as u64);
-            assert!(val.abs() <= 10.01, "should stay within ±amplitude, got {}", val);
+            assert!(
+                val.abs() <= 10.01,
+                "should stay within ±amplitude, got {}",
+                val
+            );
         }
     }
 
@@ -493,10 +524,10 @@ mod tests {
     #[test]
     fn multiple_regulators() {
         let bb = BangBangRegulator::new("energy", 5.0);
-        let tr = ThresholdRegulator::new("attention", vec![
-            (0.0, 0.5, "low".into()),
-            (0.5, 1.0, "normal".into()),
-        ]);
+        let tr = ThresholdRegulator::new(
+            "attention",
+            vec![(0.0, 0.5, "low".into()), (0.5, 1.0, "normal".into())],
+        );
 
         let c1 = bb.regulate(70.0, 80.0);
         let c2 = tr.regulate(0.3, 0.8);
@@ -605,7 +636,10 @@ mod tests {
 
     #[test]
     fn serde_stress_response() {
-        let sr = StressResponse { stress_level: 2.5, threshold: 1.0 };
+        let sr = StressResponse {
+            stress_level: 2.5,
+            threshold: 1.0,
+        };
         let json = serde_json::to_string(&sr).unwrap();
         let sr2: StressResponse = serde_json::from_str(&json).unwrap();
         assert!((sr2.stress_level - 2.5).abs() < 0.001);
@@ -622,7 +656,12 @@ mod tests {
 
     #[test]
     fn serde_urgency() {
-        for u in [Urgency::Low, Urgency::Medium, Urgency::High, Urgency::Critical] {
+        for u in [
+            Urgency::Low,
+            Urgency::Medium,
+            Urgency::High,
+            Urgency::Critical,
+        ] {
             let json = serde_json::to_string(&u).unwrap();
             let u2: Urgency = serde_json::from_str(&json).unwrap();
             assert_eq!(u, u2);
@@ -631,7 +670,12 @@ mod tests {
 
     #[test]
     fn serde_stress_action() {
-        for a in [StressAction::Normal, StressAction::Accelerated, StressAction::Conservative, StressAction::Emergency] {
+        for a in [
+            StressAction::Normal,
+            StressAction::Accelerated,
+            StressAction::Conservative,
+            StressAction::Emergency,
+        ] {
             let json = serde_json::to_string(&a).unwrap();
             let a2: StressAction = serde_json::from_str(&json).unwrap();
             assert_eq!(a, a2);
@@ -706,10 +750,10 @@ mod tests {
 
     #[test]
     fn threshold_zones_sorted() {
-        let tr = ThresholdRegulator::new("x", vec![
-            (50.0, 100.0, "high".into()),
-            (0.0, 50.0, "low".into()),
-        ]);
+        let tr = ThresholdRegulator::new(
+            "x",
+            vec![(50.0, 100.0, "high".into()), (0.0, 50.0, "low".into())],
+        );
         // Zones should be sorted
         assert_eq!(tr.zones[0].2, "low");
         assert_eq!(tr.zones[1].2, "high");

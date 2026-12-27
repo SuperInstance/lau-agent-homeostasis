@@ -50,7 +50,12 @@ pub struct Correction {
 }
 
 impl Correction {
-    pub fn new(metric: impl Into<String>, action: impl Into<String>, magnitude: f64, urgency: Urgency) -> Self {
+    pub fn new(
+        metric: impl Into<String>,
+        action: impl Into<String>,
+        magnitude: f64,
+        urgency: Urgency,
+    ) -> Self {
         Self {
             metric: metric.into(),
             action: action.into(),
@@ -80,7 +85,13 @@ pub struct Alert {
 }
 
 impl Alert {
-    pub fn new(id: impl Into<String>, metric: impl Into<String>, message: impl Into<String>, severity: Urgency, timestamp: u64) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        metric: impl Into<String>,
+        message: impl Into<String>,
+        severity: Urgency,
+        timestamp: u64,
+    ) -> Self {
         Self {
             id: id.into(),
             metric: metric.into(),

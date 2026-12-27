@@ -42,7 +42,12 @@ impl PIDRegulator {
         let output = self.kp * error + self.ki * self.integral + self.kd * derivative;
         let urgency = Urgency::from_deviation(error.abs(), 1.0);
 
-        Correction::new("", if output > 0.0 { "increase" } else { "decrease" }, output.abs(), urgency)
+        Correction::new(
+            "",
+            if output > 0.0 { "increase" } else { "decrease" },
+            output.abs(),
+            urgency,
+        )
     }
 
     /// Simulate PID convergence: returns final value after `steps` iterations.
@@ -50,7 +55,12 @@ impl PIDRegulator {
         let mut current = initial;
         for _ in 0..steps {
             let correction = self.regulate_mut(current, setpoint);
-            current += correction.magnitude * if correction.action == "increase" { 1.0 } else { -1.0 };
+            current += correction.magnitude
+                * if correction.action == "increase" {
+                    1.0
+                } else {
+                    -1.0
+                };
             // Clamp integral windup
             self.integral = self.integral.clamp(-1000.0, 1000.0);
         }
@@ -67,7 +77,12 @@ impl Regulator for PIDRegulator {
         let error = setpoint - current;
         let urgency = Urgency::from_deviation(error.abs(), 1.0);
         let magnitude = (self.kp * error).abs();
-        Correction::new("", if error > 0.0 { "increase" } else { "decrease" }, magnitude, urgency)
+        Correction::new(
+            "",
+            if error > 0.0 { "increase" } else { "decrease" },
+            magnitude,
+            urgency,
+        )
     }
 }
 
@@ -98,9 +113,19 @@ impl Regulator for BangBangRegulator {
         let upper = setpoint + self.threshold;
 
         if current < lower {
-            Correction::new(&self.metric, "turn_on", (setpoint - current).abs(), Urgency::High)
+            Correction::new(
+                &self.metric,
+                "turn_on",
+                (setpoint - current).abs(),
+                Urgency::High,
+            )
         } else if current > upper {
-            Correction::new(&self.metric, "turn_off", (current - setpoint).abs(), Urgency::High)
+            Correction::new(
+                &self.metric,
+                "turn_off",
+                (current - setpoint).abs(),
+                Urgency::High,
+            )
         } else {
             Correction::new(&self.metric, "maintain", 0.0, Urgency::Low)
         }

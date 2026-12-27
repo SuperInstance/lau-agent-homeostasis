@@ -30,7 +30,10 @@ impl AlertSystem {
                         let urgency = Urgency::from_deviation(deviation, tol);
                         let id = format!("alert-{}", self.next_id);
                         self.next_id += 1;
-                        let msg = format!("{} deviated by {:.4} (tolerance: {:.4})", metric, deviation, tol);
+                        let msg = format!(
+                            "{} deviated by {:.4} (tolerance: {:.4})",
+                            metric, deviation, tol
+                        );
                         self.alerts.push(Alert::new(id, metric, msg, urgency, 0));
                     }
                 }

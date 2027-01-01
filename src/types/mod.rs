@@ -50,7 +50,12 @@ pub struct Correction {
 }
 
 impl Correction {
-    pub fn new(metric: impl Into<String>, action: impl Into<String>, magnitude: f64, urgency: Urgency) -> Self {
+    pub fn new(
+        metric: impl Into<String>,
+        action: impl Into<String>,
+        magnitude: f64,
+        urgency: Urgency,
+    ) -> Self {
         Self {
             metric: metric.into(),
             action: action.into(),
@@ -77,10 +82,19 @@ pub struct Alert {
     pub severity: Urgency,
     pub timestamp: u64,
     pub acknowledged: bool,
+    /// Set when the metric came back into band.
+    #[serde(default)]
+    pub resolved: bool,
 }
 
 impl Alert {
-    pub fn new(id: impl Into<String>, metric: impl Into<String>, message: impl Into<String>, severity: Urgency, timestamp: u64) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        metric: impl Into<String>,
+        message: impl Into<String>,
+        severity: Urgency,
+        timestamp: u64,
+    ) -> Self {
         Self {
             id: id.into(),
             metric: metric.into(),
@@ -88,6 +102,7 @@ impl Alert {
             severity,
             timestamp,
             acknowledged: false,
+            resolved: false,
         }
     }
 }
@@ -126,14 +141,16 @@ impl VitalSigns {
         m
     }
 
-    pub fn from_readings(readings: &HashMap<String, f64>) -> Self {
-        Self {
-            energy: readings.get("energy").copied().unwrap_or(80.0),
-            attention: readings.get("attention").copied().unwrap_or(0.8),
-            stress: readings.get("stress").copied().unwrap_or(0.1),
-            conservation_budget: readings.get("conservation_budget").copied().unwrap_or(50.0),
-            response_time_ms: readings.get("response_time_ms").copied().unwrap_or(100.0),
-        }
+    /// `None` unless all five readings are present and finite.
+    pub fn from_readings(readings: &HashMap<String, f64>) -> Option<Self> {
+        let get = |k: &str| readings.get(k).copied().filter(|v| v.is_finite());
+        Some(Self {
+            energy: get("energy")?,
+            attention: get("attention")?,
+            stress: get("stress")?,
+            conservation_budget: get("conservation_budget")?,
+            response_time_ms: get("response_time_ms")?,
+        })
     }
 }
 
@@ -146,4 +163,6 @@ pub enum StressAction {
     Accelerated,
     Conservative,
     Emergency,
+    /// The deviation cannot be known.
+    Unknown,
 }

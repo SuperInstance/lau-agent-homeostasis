@@ -7,7 +7,7 @@ Biological homeostasis for software agents: every metric has a setpoint and tole
 ## What This Does
 
 - **HomeostasisController** — The central hub. Holds setpoints, current readings, and tolerances for named metrics (energy, attention, stress, etc.). Detects imbalance, computes deviation, and produces a health score.
-- **PIDRegulator** — A classic proportional-integral-derivative controller. Tracks error history and produces smooth, converging corrections. Includes a simulation mode for testing convergence.
+- **PIDRegulator** — A classic proportional-integral-derivative controller. Tracks error history and produces corrections. Includes a simulation mode for trying out gains.
 - **BangBangRegulator** — On/off control: activate below a lower threshold, deactivate above an upper threshold, maintain in between. Simple but effective.
 - **ThresholdRegulator** — Maps current values to named zones (e.g., 0–30 = "conserve", 30–70 = "normal", 70–100 = "boost"). Produces zone-appropriate actions.
 - **CircadianRhythm** — Sinusoidal modulation of setpoints over time. Simulates biological cycles where optimal values shift predictably.
@@ -32,7 +32,7 @@ Multiple regulators can coexist for different metrics, each using the strategy b
 
 ```toml
 [dependencies]
-lau-agent-homeostasis = "0.1.0"
+lau-agent-homeostasis = "0.2.0"
 ```
 
 ## Quick Start
@@ -44,9 +44,9 @@ use lau_agent_homeostasis::*;
 
 // Set up a controller with target metrics
 let mut ctrl = HomeostasisController::new("agent-1");
-ctrl.set_setpoint("energy", 80.0, 5.0);     // target 80 ± 5
-ctrl.set_setpoint("attention", 0.8, 0.1);   // target 0.8 ± 0.1
-ctrl.set_setpoint("stress", 0.1, 0.05);     // target 0.1 ± 0.05
+ctrl.set_setpoint("energy", 80.0, 5.0).unwrap();     // target 80 ± 5
+ctrl.set_setpoint("attention", 0.8, 0.1).unwrap();   // target 0.8 ± 0.1
+ctrl.set_setpoint("stress", 0.1, 0.05).unwrap();     // target 0.1 ± 0.05
 
 // Feed current readings
 let mut readings = std::collections::HashMap::new();
@@ -61,17 +61,21 @@ println!("Health: {:.1}%", ctrl.health_score() * 100.0);
 println!("Energy deviation: {:.1}", ctrl.deviation("energy"));
 ```
 
-### PID regulation with convergence
+### PID regulation
 
 ```rust
+use lau_agent_homeostasis::*;
+
 let mut pid = PIDRegulator::new(0.1, 0.01, 0.01);
-let final_value = pid.simulate_convergence(100.0, 0.0, 1000);
-println!("Converged to: {:.2}", final_value); // ≈ 100.0
+let final_value = pid.simulate_convergence(100.0, 0.0, 1000).expect("finite");
+assert!((final_value - 100.0).abs() < 0.01); // these gains settle; others may not
 ```
 
 ### Bang-bang control
 
 ```rust
+use lau_agent_homeostasis::*;
+
 let bb = BangBangRegulator::new("heater", 5.0);
 let c1 = bb.regulate(70.0, 80.0); // below range → turn_on
 let c2 = bb.regulate(90.0, 80.0); // above range → turn_off
@@ -81,11 +85,16 @@ let c3 = bb.regulate(82.0, 80.0); // within range → maintain
 ### Alert system
 
 ```rust
+# use lau_agent_homeostasis::*;
+# let mut ctrl = HomeostasisController::new("agent-1");
+# ctrl.set_setpoint("energy", 80.0, 5.0).unwrap();
+# ctrl.update(&[("energy".to_string(), 65.0)].into());
 let mut alerts = AlertSystem::new(100);
 alerts.check(&ctrl);              // generates alerts for deviating metrics
 println!("Active: {:?}", alerts.active_alerts());
 println!("Critical: {:?}", alerts.critical_alerts());
-alerts.acknowledge(&alerts.alerts[0].id);
+let id = alerts.alerts[0].id.clone();
+alerts.acknowledge(&id);
 
 // When metrics return to normal:
 alerts.clear_resolved(&ctrl);
@@ -94,6 +103,7 @@ alerts.clear_resolved(&ctrl);
 ### Circadian rhythm
 
 ```rust
+# use lau_agent_homeostasis::*;
 let mut cr = CircadianRhythm::new(86_400_000, 10.0, 0.0); // 24h period
 cr.base_setpoints.insert("energy".into(), 80.0);
 
@@ -105,12 +115,17 @@ println!("Morning target: {:.1}, Night target: {:.1}", morning, night);
 ### Stress response
 
 ```rust
+# use lau_agent_homeostasis::*;
+# let mut ctrl = HomeostasisController::new("agent-1");
+# ctrl.set_setpoint("energy", 80.0, 5.0).unwrap();
+# ctrl.update(&[("energy".to_string(), 65.0)].into());
 let mut stress = StressResponse::new(5.0);
 match stress.assess(&ctrl) {
     StressAction::Normal => println!("All good"),
     StressAction::Accelerated => println!("Speeding up corrections"),
     StressAction::Conservative => println!("Reducing non-essential activity"),
     StressAction::Emergency => println!("Critical survival mode"),
+    StressAction::Unknown => println!("A reading is missing"),
 }
 
 // Recovery when things improve:
@@ -123,7 +138,7 @@ stress.recover(1.0); // decreases stress level by 1.0
 
 #### `Urgency`
 
-```rust
+```text
 enum Urgency { Low, Medium, High, Critical }
 ```
 
@@ -131,7 +146,7 @@ Classifies severity. `from_deviation(deviation, tolerance)` maps deviation/toler
 
 #### `Correction`
 
-```rust
+```text
 struct Correction {
     metric: String,
     action: String,       // "increase", "decrease", "turn_on", "maintain", etc.
@@ -142,7 +157,7 @@ struct Correction {
 
 #### `Alert`
 
-```rust
+```text
 struct Alert {
     id: String,
     metric: String,
@@ -150,12 +165,13 @@ struct Alert {
     severity: Urgency,
     timestamp: u64,
     acknowledged: bool,
+    resolved: bool,
 }
 ```
 
 #### `VitalSigns`
 
-Five core metrics with defaults and HashMap conversion.
+Five core metrics with defaults and HashMap conversion. `from_readings` returns `None` unless all five are present and finite.
 
 | Field | Default |
 |---|---|
@@ -167,15 +183,15 @@ Five core metrics with defaults and HashMap conversion.
 
 #### `StressAction`
 
-```rust
-enum StressAction { Normal, Accelerated, Conservative, Emergency }
+```text
+enum StressAction { Normal, Accelerated, Conservative, Emergency, Unknown }
 ```
 
 ### Regulators
 
 All regulators implement the `Regulator` trait:
 
-```rust
+```text
 trait Regulator: Send + Sync {
     fn metric_name(&self) -> &str;
     fn regulate(&self, current: f64, setpoint: f64) -> Correction;
@@ -189,7 +205,7 @@ trait Regulator: Send + Sync {
 | `new(kp, ki, kd)` | Create with PID gains |
 | `regulate(current, setpoint)` | Stateless P-only correction |
 | `regulate_mut(current, setpoint)` | Stateful PID with integral/derivative tracking |
-| `simulate_convergence(setpoint, initial, steps)` | Run N steps, return final value |
+| `simulate_convergence(setpoint, initial, steps)` | Run N steps, return the final value, or `None` (bad input, diverged, or more than 10,000,000 steps) |
 
 #### `BangBangRegulator`
 
@@ -212,19 +228,19 @@ trait Regulator: Send + Sync {
 | Method | Description |
 |---|---|
 | `new(agent_id)` | Create empty controller |
-| `set_setpoint(metric, value, tolerance)` | Register a target |
-| `update(&readings)` | Feed current sensor values |
-| `is_in_balance()` | All metrics within tolerance |
-| `deviation(metric)` | Absolute deviation for one metric |
+| `set_setpoint(metric, value, tolerance)` | Register a target; refuses a non-finite value or a negative tolerance |
+| `update(&readings)` | Feed sensor values; returns a correction for each one out of tolerance (action `"unknown"` for a non-finite reading) |
+| `is_in_balance()` | All metrics have a reading within tolerance (false with no setpoints) |
+| `deviation(metric)` | Absolute deviation for one metric, NaN if unknown |
 | `total_deviation()` | Sum of all deviations |
-| `health_score()` | 0.0–1.0, clamped, based on deviation vs max |
+| `health_score()` | 0.0–1.0, clamped, based on deviation vs max; NaN if unknown |
 
 #### `AlertSystem`
 
 | Method | Description |
 |---|---|
 | `new(max_alerts)` | Create with capacity |
-| `check(&controller)` | Scan for deviations, generate alerts |
+| `check(&controller)` | One alert per excursion, updated while it lasts; missing readings raise a critical alert |
 | `active_alerts()` | Unacknowledged alerts |
 | `critical_alerts()` | High + Critical severity only |
 | `acknowledge(id)` | Mark alert as seen |
@@ -252,7 +268,7 @@ trait Regulator: Send + Sync {
 
 The PID regulator computes:
 
-```
+```text
 output = Kp × error + Ki × Σ(error) + Kd × Δerror
 ```
 
@@ -274,7 +290,7 @@ Maps a continuous value to discrete categories. Zones are sorted by lower bound 
 
 Setpoints aren't always constant. The `CircadianRhythm` modulates base values sinusoidally:
 
-```
+```text
 setpoint(t) = base + amplitude × sin(2π × t / period + phase)
 ```
 
@@ -282,7 +298,7 @@ The `is_active_phase` check (sin > 0) divides the cycle into active and rest per
 
 ### Stress Escalation
 
-The `StressResponse` uses the total deviation across all metrics, scaled by a threshold:
+The `StressResponse` compares the total deviation across all metrics, as it is now, with a threshold. If any reading is missing the answer is `Unknown`:
 
 | Total Deviation | Action |
 |---|---|
@@ -291,11 +307,11 @@ The `StressResponse` uses the total deviation across all metrics, scaled by a th
 | ≤ threshold × 3 | Conservative |
 | > threshold × 3 | Emergency |
 
-Recovery decreases the accumulated stress level at a configurable rate, modeling the return to calm after disturbances resolve.
+`recover` lowers the stored stress level by a given amount. The next `assess` replaces it.
 
 ### Health Score
 
-```
+```text
 health = max(0, 1 − total_deviation / max_deviation)
 ```
 
@@ -314,17 +330,11 @@ Where `max_deviation = Σ(5 × tolerance)` for all metrics. A perfectly balanced
 
 The standard PID control law in discrete time:
 
-```
+```text
 u(t) = Kp × e(t) + Ki × Σᵢ₌₀ᵗ e(i) + Kd × (e(t) − e(t−1))
 ```
 
-where `e(t) = setpoint − current` is the error signal. For a first-order system (which this library simulates), the closed-loop transfer function has characteristic equation:
-
-```
-s² + (Kd/Kp)s + (Ki/Kp) = 0
-```
-
-Properly tuned PID gains ensure the roots have negative real parts → exponential convergence to setpoint.
+where `e(t) = setpoint − current` is the error signal. Whether the loop settles depends on the gains and the system being controlled; nothing here proves it will.
 
 ### Bang-Bang Oscillation
 
@@ -336,7 +346,7 @@ The state oscillates between r − δ and r + δ with period proportional to `δ
 
 The modulation follows a sinusoid:
 
-```
+```text
 s(t) = A × sin(2πt/T + φ) + B
 ```
 
@@ -346,7 +356,7 @@ where A = amplitude, T = period, φ = phase offset, B = base setpoint. The Fouri
 
 Urgency is based on the ratio `r = deviation / tolerance`:
 
-```
+```text
 r < 1.5  → Low       (within ~50% of tolerance)
 r < 3.0  → Medium    (1–3× tolerance)
 r < 5.0  → High      (3–5× tolerance)
@@ -357,7 +367,7 @@ These thresholds create a piecewise-linear mapping from continuous deviation to 
 
 ## Testing
 
-69 tests covering:
+The tests cover:
 
 - PID convergence from above and below, error decrease, different gain settings
 - Bang-bang switching at thresholds, maintaining within deadband
